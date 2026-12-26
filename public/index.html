@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>CyberShield AI</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+<style>
+  :root{--ink:#0f172a;--paper:#fafaf7;--em:#10b981;--am:#f59e0b;--cr:#dc2626;--cy:#06b6d4;}
+  html.dark{--ink:#e2e8f0;--paper:#0b1220;}
+  body{font-family:Inter,system-ui,sans-serif;background:var(--paper);color:var(--ink);}
+  .grain{background-image:radial-gradient(rgba(0,0,0,.04) 1px,transparent 1px);background-size:3px 3px;}
+  .meter{transition:width .9s cubic-bezier(.2,.8,.2,1);}
+  ::-webkit-scrollbar{width:10px;height:10px;}
+  ::-webkit-scrollbar-thumb{background:#94a3b8;border-radius:999px;}
+  .highlight{background:rgba(220,38,38,.18);border-bottom:2px solid #dc2626;cursor:pointer;border-radius:3px;}
+  .simple body,.simple{font-size:20px;line-height:1.7;}
+  .simple button,.simple a{min-height:56px;min-width:56px;}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .fadeUp{animation:fadeUp .4s ease both;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useMemo,useRef} = React;
+
+const BANDS = (s)=> s<=24?'safe':s<=49?'caution':s<=74?'suspicious':'dangerous';
+const BAND_COLOR = {safe:'#10b981',caution:'#f59e0b',suspicious:'#f97316',dangerous:'#dc2626'};
+const BAND_LABEL = {safe:'Safe',caution:'Caution',suspicious:'Suspicious',dangerous:'Dangerous'};
+
+const SAMPLES = [
+ {title:'Fake WFH job', text:'Congratulations! You have been selected for a Work From Home job. Earn $500/day. No experience needed. Pay a $49 registration fee via UPI to hr@scam.com within 24 hours or lose the offer. Click https://jobs-secure-apply.xyz/register'},
+ {title:'UPI collect scam', text:'URGENT: Your UPI account will be blocked. To receive your refund of Rs 2,499, approve the collect request sent to your UPI app now. Share OTP with agent to verify.'},
+ {title:'Bank KYC threat', text:'Dear customer, your SBI account is suspended due to incomplete KYC. Update now at http://sbi-kyc-update.co.in within 2 hours or account will be permanently closed. Call 9876543210.'},
+ {title:'Failed delivery fee', text:'Your parcel could not be delivered. Pay a Rs 25 redelivery fee at https://indiapost-delivery-pay.com/fee to reschedule. Tracking: IN9823471.'},
+ {title:'Lottery win', text:'You have won £1,000,000 in the UK National Lottery! To claim, send your name, address and bank details to claims@lottery-win-uk.org. Processing fee £50.'},
+ {title:'Legit bank alert', text:'HDFC Bank: Rs 1,200 debited from A/c XX1234 on 12-Dec for UPI to merchant@upi. Avl bal Rs 45,210. If not you, call 1800-258-6161. Do not share OTP.'},
+];
+
+const PERSONAS = ['Confused Grandpa','Overly Literal Bureaucrat','Endless Question Asker','Rambles Into Unrelated Stories','Paranoid But Willing','Enthusiastic, Zero Comprehension'];
+
+function highlightText(text, flags) {
+  // build segments
+  const quotes = (flags||[]).map(f=>f.quote).filter(q=>q && text.includes(q));
+  if (!quotes.length) return [{t:text,flag:null}];
+  // find positions
+  let positions=[];
+  quotes.forEach(q=>{
+    let idx=0;
+    while((idx=text.indexOf(q,idx))!==-1){ positions.push({start:idx,end:idx+q.length,q}); idx+=q.length; }
+  });
+  positions.sort((a,b)=>a.start-b.start);
+  // merge
+  const segs=[]; let cursor=0;
+  for(const p of positions){
+    if(p.start<cursor) continue;
+    if(p.start>cursor) segs.push({t:text.slice(cursor,p.start),flag:null});
+    segs.push({t:text.slice(p.start,p.end),flag:p.q});
+    cursor=p.end;
+  }
+  if(cursor<text.length) segs.push({t:text.slice(cursor),flag:null});
+  return segs;
+}
+
+function App(){
+  const [theme,setTheme]=useState(()=>localStorage.getItem('theme')||'light');
+  const [simple,setSimple]=useState(()=>localStorage.getItem('simple')==='1');
+  const [text,setText]=useState('');
+  const [result,setResult]=useState(null);
+  const [loading,setLoading]=useState(false);
+  const [err,setErr]=useState(null);
+  const [demo,setDemo]=useState(false);
+  const [history,setHistory]=useState(()=>{try{return JSON.parse(localStorage.getItem('hist')||'[]')}catch{return []}});
+  const [activeFlag,setActiveFlag]=useState(null);
+  const [sab,setSab]=useState({persona:PERSONAS[0],length:'medium',chaos:5,replies:[],loading:false});
+  const [status,setStatus]=useState({hasKey:false,model:''});
+
+  useEffect(()=>{ document.documentElement.classList.toggle('dark',theme==='dark'); localStorage.setItem('theme',theme); },[theme]);
+  useEffect(()=>{ localStorage.setItem('simple',simple?'1':'0'); },[simple]);
+  useEffect(()=>{ fetch('/api/status').then(r=>r.json()).then(setStatus).catch(()=>{}); },[]);
+
+  const analyze = async (overrideText)=>{
+    const t = (overrideText!==undefined?overrideText:text).trim();
+    if(!t){ setErr('Please paste a message first.'); return; }
+    setErr(null); setLoading(true); setResult(null); setActiveFlag(null);
+    try{
+      const r = await fetch('/api/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:t})});
+      const data = await r.json();
+      if(data.demo){ setDemo(true); const h = heuristic(t); setResult(h); }
+      else { setDemo(false); setResult(data); }
+      const entry={id:Date.now(),text:t.slice(0,80),result:data.demo?heuristic(t):data,ts:Date.now()};
+      const nh=[entry,...history].slice(0,12);
+      setHistory(nh); localStorage.setItem('hist',JSON.stringify(nh));
+    }catch(e){ setErr('Network error. Try again.'); }
+    finally{ setLoading(false); }
+  };
+
+  const heuristic = (t)=>{
+    const low=t.toLowerCase();
+    let score=10;
+    const flags=[];
+    const urls=(t.match(/https?:\/\/[^\s]+/g)||[]);
+    if(/urgent|immediately|within \d|act now|hurry/i.test(t)){score+=18;flags.push({quote:t.match(/urgent|immediately|within \d+ hours?|act now|hurry/i)?.[0]||'urgent',reason:'Creates time pressure',weight:'high'});}
+    if(/otp|password|pin|cvv/i.test(t)){score+=25;flags.push({quote:t.match(/otp|password|pin|cvv/i)?.[0]||'OTP',reason:'Asks for secret credentials',weight:'high'});}
+    if(/fee|pay|registration|processing/i.test(t)){score+=15;flags.push({quote:t.match(/fee|pay|registration|processing/i)?.[0]||'fee',reason:'Requests money',weight:'medium'});}
+    if(/won|lottery|prize|congratulations/i.test(t)){score+=20;flags.push({quote:t.match(/won|lottery|prize|congratulations/i)?.[0]||'won',reason:'Too-good-to-be-true lure',weight:'medium'});}
+    if(/kyc|suspended|blocked/i.test(t)){score+=18;flags.push({quote:t.match(/kyc|suspended|blocked/i)?.[0]||'kyc',reason:'Threatens account closure',weight:'high'});}
+    if(/http/i.test(t)){score+=12;}
+    if(/bank|sbi|hdfc|icici/i.test(t) && /http/i.test(t)){score+=10;}
+    score=Math.min(100,Math.max(0,score));
+    const verdict=BANDS(score);
+    const benign=/debited from A\/c|avl bal|if not you, call/i.test(t);
+    if(benign){score=Math.min(score,18); }
+    return {
+      risk_score:score,verdict:benign?'safe':verdict,confidence:70,category: benign?'legitimate': (urls.length?'phishing_link':'other'),
+      category_label: benign?'Legitimate bank alert':'Suspicious message',
+      headline: benign?'Looks like a normal bank alert':'Possible scam detected',
+      summary: benign?'This resembles a genuine transaction alert with no request for action.':'Heuristic analysis found risk signals. Verify through official channels.',
+      red_flags:flags,psychological_triggers:['urgency'],extracted_urls:urls.map(u=>({url:u,suspicious_part:u,issue:'Unverified link',impersonates:null})),
+      what_they_want:'Get you to act quickly',next_steps:['Do not click links','Verify via official app','Never share OTP'],
+      if_already_responded: benign?null:'Contact your bank immediately and change passwords.',
+      simple_explanation:'This message may be a trick. Do not reply or click links. Ask a trusted person to check.',
+      simple_next_steps:['Do not reply','Do not click links','Ask family to help']
+    };
+  };
+
+  const sabotage = async ()=>{
+    setSab(s=>({...s,loading:true}));
+    try{
+      const r=await fetch('/api/sabotage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text, persona:sab.persona, length:sab.length, chaos:sab.chaos})});
+      const data=await r.json();
+      let replies=data.replies||[];
+      if(data.demo){
+        replies=[
+          {persona:sab.persona,text:'Hello dear, I am very interested but first please tell me your full middle name and your grandmother\'s maiden name so I can verify you are real. Also my cat just sat on the keyboard and I cannot find the number 7.',why_it_works:'Stalls with absurd verification demands.'},
+          {persona:sab.persona,text:'I tried to click your link but my grandson says the internet is "down for maintenance until 2027". Can you send the money to me instead? I will pay you back in biscuits.',why_it_works:'Reverses the money flow comically.'},
+        ];
+      }
+      setSab(s=>({...s,replies,loading:false}));
+    }catch(e){ setSab(s=>({...s,loading:false})); }
+  };
+
+  const copy = (txt)=>{
+    navigator.clipboard.writeText(txt).then(()=>{ /* feedback via state */ });
+  };
+
+  const [copied,setCopied]=useState(null);
+  const doCopy=(txt,i)=>{ navigator.clipboard.writeText(txt); setCopied(i); setTimeout(()=>setCopied(null),1500); };
+
+  const color = result?BAND_COLOR[result.verdict]||'#64748b':'#64748b';
+
+  const segs = result?highlightText(text,result.red_flags):[{t:text,flag:null}];
+
+  const speak = ()=>{
+    if(!result) return;
+    const u=new SpeechSynthesisUtterance(result.simple_explanation+' '+ (result.simple_next_steps||[]).join('. '));
+    window.speechSynthesis.cancel(); window.speechSynthesis.speak(u);
+  };
+  const stopSpeak=()=>window.speechSynthesis.cancel();
+
+  return (
+    <div className={"min-h-screen "+(simple?'simple':'')}>
+      <header className="sticky top-0 z-20 backdrop-blur bg-white/80 dark:bg-slate-900/80 border-b border-slate-200 dark:border-slate-700">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-2">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-500 to-emerald-500 flex items-center justify-center text-white font-bold">C</div>
+            <div>
+              <div className="font-bold leading-tight">CyberShield AI</div>
+              <div className="text-xs opacity-60">Fraud message detector</div>
+            </div>
+          </div>
+          <div className="ml-auto flex items-center gap-2 flex-wrap">
+            <span className={"text-xs px-2 py-1 rounded-full "+(status.hasKey?'bg-emerald-100 text-emerald-700':'bg-amber-100 text-amber-700')}>
+              {status.hasKey?'Live model':'Demo mode — offline heuristics'}
+            </span>
+            <button onClick={()=>setSimple(!simple)} className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 text-sm">{simple?'Simple: ON':'Simple English'}</button>
+            <button onClick={()=>setTheme(theme==='dark'?'light':'dark')} className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 text-sm">{theme==='dark'?'☀️':'🌙'}</button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 py-6 grid gap-6 lg:grid-cols-2">
+        {/* Input */}
+        <section className="fadeUp">
+          <div className="rounded-2xl bg-white dark:bg-slate-800 shadow-lg p-5 border border-slate-200 dark:border-slate-700">
+            <h2 className="font-semibold text-lg mb-3">Paste suspicious message</h2>
+            <textarea value={text} onChange={e=>setText(e.target.value)} onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter')analyze();}}
+              placeholder="Paste SMS, WhatsApp, email or DM here..." className="w-full h-48 p-4 rounded-xl border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 focus:ring-2 focus:ring-cyan-500 outline-none resize-none"/>
+            <div className="flex flex-wrap gap-2 mt-3">
+              {SAMPLES.map((s,i)=>(<button key={i} onClick={()=>{setText(s.text);analyze(s.text);}} className="text-xs px-3 py-1.5 rounded-full border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700">{s.title}</button>))}
+            </div>
+            <div className="flex items-center gap-3 mt-4">
+              <button onClick={()=>analyze()} disabled={loading} className="px-6 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white font-semibold disabled:opacity-50">
+                {loading?'Scanning...':'Scan'}
+              </button>
+              {err && <span className="text-red-600 text-sm">{err}</span>}
+              {demo && result && <span className="text-xs text-amber-600">Demo badge: offline heuristics</span>}
+            </div>
+          </div>
+
+          {/* History */}
+          {history.length>0 && (
+            <div className="mt-4 rounded-2xl bg-white dark:bg-slate-800 shadow p-4 border border-slate-200 dark:border-slate-700">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="font-semibold text-sm">History</h3>
+                <button onClick={()=>{setHistory([]);localStorage.removeItem('hist');}} className="text-xs text-slate-500">Clear</button>
+              </div>
+              <div className="space-y-2 max-h-48 overflow-auto">
+                {history.map(h=>(
+                  <div key={h.id} className="flex items-center gap-2 text-sm">
+                    <button onClick={()=>{setText(h.text);setResult(h.result);}} className="flex-1 text-left truncate hover:underline">{h.text}</button>
+                    <span className="text-xs px-2 py-0.5 rounded-full" style={{background:BAND_COLOR[h.result.verdict]+'22',color:BAND_COLOR[h.result.verdict]}}>{h.result.risk_score}</span>
+                    <button onClick={()=>{const nh=history.filter(x=>x.id!==h.id);setHistory(nh);localStorage.setItem('hist',JSON.stringify(nh));}} className="text-slate-400 hover:text-red-500">✕</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Results */}
+        <section className="fadeUp" style={{animationDelay:'.1s'}}>
+          {loading && (
+            <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-8 border border-slate-200 dark:border-slate-700 text-center">
+              <div className="text-2xl mb-2">Scanning…</div>
+              <div className="h-2 bg-slate-200 rounded-full overflow-hidden"><div className="h-full bg-cyan-500 animate-pulse w-2/3"></div></div>
+            </div>
+          )}
+          {!loading && !result && (
+            <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-8 border border-slate-200 dark:border-slate-700 text-center opacity-60">
+              Results will appear here.
+            </div>
+          )}
+          {result && (
+            <div className="space-y-4">
+              {/* Score */}
+              <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-5 border border-slate-200 dark:border-slate-700">
+                {simple ? (
+                  <div className="text-center py-4 rounded-xl" style={{background:color+'22'}}>
+                    <div className="text-4xl font-extrabold" style={{color}}>{result.verdict==='safe'?'LOOKS SAFE':result.verdict==='caution'?'BE CAREFUL':'DO NOT REPLY'}</div>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-4">
+                    <div className="relative w-24 h-24">
+                      <svg viewBox="0 0 100 100" className="w-24 h-24 -rotate-90">
+                        <circle cx="50" cy="50" r="42" stroke="#e2e8f0" strokeWidth="10" fill="none"/>
+                        <circle cx="50" cy="50" r="42" stroke={color} strokeWidth="10" fill="none" strokeDasharray={`${result.risk_score*2.64} 999`} className="meter"/>
+                      </svg>
+                      <div className="absolute inset-0 flex items-center justify-center font-extrabold text-2xl" style={{color}}>{result.risk_score}</div>
+                    </div>
+                    <div>
+                      <div className="text-sm opacity-60">Risk score</div>
+                      <div className="text-2xl font-bold" style={{color}}>{BAND_LABEL[result.verdict]}</div>
+                      <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700">{result.category_label}</span>
+                      <div className="text-sm mt-1 font-medium">{result.headline}</div>
+                    </div>
+                  </div>
+                )}
+                {!simple && <p className="mt-3 text-sm opacity-80">{result.summary}</p>}
+              </div>
+
+              {simple && (
+                <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-5 border border-slate-200 dark:border-slate-700">
+                  <p className="text-lg">{result.simple_explanation}</p>
+                  <ul className="mt-3 space-y-2">
+                    {(result.simple_next_steps||[]).map((s,i)=>(<li key={i} className="font-semibold">• {s}</li>))}
+                  </ul>
+                  <div className="flex gap-2 mt-4">
+                    <button onClick={speak} className="px-4 py-2 rounded-lg bg-cyan-600 text-white">Read aloud</button>
+                    <button onClick={stopSpeak} className="px-4 py-2 rounded-lg border">Stop</button>
+                  </div>
+                  <details className="mt-4">
+                    <summary className="cursor-pointer text-sm opacity-60">Show technical details</summary>
+                    <pre className="text-xs mt-2 whitespace-pre-wrap opacity-70">{JSON.stringify(result,null,2)}</pre>
+                  </details>
+                </div>
+              )}
+
+              {!simple && (
+                <>
+                  {/* Highlighted original */}
+                  <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-5 border border-slate-200 dark:border-slate-700">
+                    <h3 className="font-semibold mb-2">Original message</h3>
+                    <div className="whitespace-pre-wrap text-sm leading-relaxed">
+                      {segs.map((s,i)=> s.flag
+                        ? <span key={i} className="highlight" onClick={()=>setActiveFlag(result.red_flags.find(f=>f.quote===s.flag))}>{s.t}</span>
+                        : <span key={i}>{s.t}</span>)}
+                    </div>
+                    {activeFlag && (
+                      <div className="mt-3 p-3 rounded-lg bg-red-50 dark:bg-red-900/30 border border-red-200 text-sm">
+                        <div className="font-semibold text-red-700 dark:text-red-300">{activeFlag.reason}</div>
+                        <div className="text-xs opacity-70">weight: {activeFlag.weight}</div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Triggers */}
+                  <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-5 border border-slate-200 dark:border-slate-700">
+                    <h3 className="font-semibold mb-2">Psychological triggers</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {(result.psychological_triggers||[]).map((t,i)=>(
+                        <span key={i} title={t} className="px-3 py-1 rounded-full bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300 text-xs">{t}</span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* URLs */}
+                  {result.extracted_urls?.length>0 && (
+                    <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-5 border border-slate-200 dark:border-slate-700">
+                      <h3 className="font-semibold mb-2">URL anatomy</h3>
+                      {result.extracted_urls.map((u,i)=>(
+                        <div key={i} className="mb-3">
+                          <div className="font-mono text-xs bg-slate-100 dark:bg-slate-900 px-3 py-2 rounded-lg border border-slate-300">
+                            <span className="text-slate-500">https://</span>
+                            <span className="text-red-600 font-bold">{u.suspicious_part||u.url}</span>
+                          </div>
+                          <div className="text-xs mt-1 opacity-70">{u.issue}{u.impersonates?` · impersonates ${u.impersonates}`:''}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* What they want + next steps */}
+                  <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-5 border border-slate-200 dark:border-slate-700">
+                    <h3 className="font-semibold">What they want</h3>
+                    <p className="text-sm mt-1">{result.what_they_want}</p>
+                    <h3 className="font-semibold mt-3">What to do next</h3>
+                    <ul className="text-sm mt-1 space-y-1 list-disc pl-5">
+                      {(result.next_steps||[]).map((s,i)=>(<li key={i}>{s}</li>))}
+                    </ul>
+                  </div>
+
+                  {result.if_already_responded && (
+                    <div className="rounded-2xl bg-red-50 dark:bg-red-900/20 shadow p-5 border border-red-200">
+                      <h3 className="font-semibold text-red-700 dark:text-red-300">If you already responded</h3>
+                      <p className="text-sm mt-1">{result.if_already_responded}</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </section>
+      </main>
+
+      {/* Sabotage */}
+      <section className="max-w-6xl mx-auto px-4 pb-10">
+        <div className="rounded-2xl bg-white dark:bg-slate-800 shadow p-5 border border-slate-200 dark:border-slate-700">
+          <h2 className="font-semibold text-lg mb-2">Sabotage Mode</h2>
+          <p className="text-xs text-amber-700 bg-amber-50 dark:bg-amber-900/30 p-3 rounded-lg mb-4">Replying tells the scammer your number is live. Only do this if you understand the risk. Never share real details, send money, or click their links. The app only copies text; it never sends anything.</p>
+          <div className="grid md:grid-cols-3 gap-3">
+            <div>
+              <label className="text-xs opacity-60">Persona</label>
+              <select value={sab.persona} onChange={e=>setSab(s=>({...s,persona:e.target.value}))} className="w-full mt-1 p-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900">
+                {PERSONAS.map(p=>(<option key={p}>{p}</option>))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs opacity-60">Length</label>
+              <select value={sab.length} onChange={e=>setSab(s=>({...s,length:e.target.value}))} className="w-full mt-1 p-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900">
+                <option value="short">Short</option>
+                <option value="medium">Medium</option>
+                <option value="rambling">Rambling</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-xs opacity-60">Chaos: {sab.chaos}</label>
+              <input type="range" min="1" max="10" value={sab.chaos} onChange={e=>setSab(s=>({...s,chaos:+e.target.value}))} className="w-full mt-2"/>
+            </div>
+          </div>
+          <div className="flex gap-2 mt-4">
+            <button onClick={sabotage} disabled={sab.loading} className="px-5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-semibold disabled:opacity-50">{sab.loading?'Generating...':'Generate'}</button>
+            <button onClick={sabotage} disabled={sab.loading} className="px-5 py-2 rounded-xl border">Regenerate</button>
+          </div>
+          <div className="mt-4 space-y-3">
+            {sab.replies.map((r,i)=>(
+              <div key={i} className="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs font-semibold text-violet-600">{r.persona}</span>
+                  <button onClick={()=>doCopy(r.text,i)} className="text-xs px-3 py-1 rounded-lg bg-slate-200 dark:bg-slate-700">{copied===i?'Copied!':'Copy'}</button>
+                </div>
+                <p className="text-sm whitespace-pre-wrap">{r.text}</p>
+                <p className="text-xs opacity-60 mt-2 italic">{r.why_it_works}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
